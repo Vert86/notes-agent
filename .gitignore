@@ -1,0 +1,12 @@
+# Secrets: never commit your API key
+.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Your personal notes stay on your machine (sample notes live in examples/)
+notes/
