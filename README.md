@@ -50,7 +50,7 @@ Claude never runs code itself. It *asks* to use a tool, and this program decides
 Requires Python 3.10+ and an Anthropic API account. This is a [Claude Console](https://platform.claude.com) account, separate from a claude.ai subscription, and usage is billed per token.
 
 ```bash
-git clone <this repo> && cd notes-agent
+git clone https://github.com/Vert86/notes-agent.git && cd notes-agent
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
@@ -67,7 +67,7 @@ python agent.py                      # use your own notes in ./notes
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NOTES_AGENT_MODEL` | `claude-opus-5-5` | Which Claude model to use |
+| `NOTES_AGENT_MODEL` | `claude-sonnet-5-5` | Which Claude model to use (`claude-haiku-5-5` is ~20x cheaper) |
 | `NOTES_DIR` | `notes` | Folder of `.md` / `.txt` notes |
 
 ## Tests

@@ -16,7 +16,9 @@ load_dotenv()  # reads ANTHROPIC_API_KEY (and optional settings) from .env
 
 from tools import NEEDS_APPROVAL, TOOLS, run_tool  # noqa: E402  (after load_dotenv so NOTES_DIR applies)
 
-MODEL = os.getenv("NOTES_AGENT_MODEL", "claude-opus-5-5")
+# Sonnet 5.5: reliable at deciding when to use tools, at half Opus's price.
+# For the cheapest option, set NOTES_AGENT_MODEL=claude-haiku-5-5 in .env.
+MODEL = os.getenv("NOTES_AGENT_MODEL", "claude-sonnet-5-5")
 
 # Safety net: stop a turn that keeps calling tools without finishing.
 MAX_STEPS = 10
@@ -39,18 +41,23 @@ def ask_claude(client: anthropic.Anthropic, messages: list) -> anthropic.types.b
     the full history every time. That list of messages IS the agent's
     short-term memory.
     """
+    extra = {}
+    if "haiku" not in MODEL:
+        # If the model declines a request, the API retries on a fallback
+        # model inside the same call instead of just stopping.
+        # (Haiku has no server-side fallback, so we skip it there.)
+        extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+
     return client.beta.messages.create(
         model=MODEL,
         max_tokens=16000,
         system=SYSTEM_PROMPT,
         tools=TOOLS,
         messages=messages,
-        # Effort controls how hard the model thinks. "medium" is plenty for chat.
+        # Effort controls how hard the model thinks. "medium" suits a
+        # few tool calls per turn; "low" is cheaper and fine for plain chat.
         output_config={"effort": "medium"},
-        # If the model declines a request, the API retries on a fallback
-        # model inside the same call instead of just stopping.
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
+        **extra,
     )
 
 
