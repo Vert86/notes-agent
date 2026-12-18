@@ -1,0 +1,147 @@
+"""The tools the agent can use, and the code that runs them.
+
+Each tool has two halves:
+  1. A *definition* (name, description, input schema) that we send to Claude
+     so it knows the tool exists and how to call it.
+  2. A *Python function* that actually does the work when Claude asks.
+
+Claude never runs anything itself. It only asks; our code decides and runs.
+"""
+
+import os
+from pathlib import Path
+
+NOTES_DIR = Path(os.getenv("NOTES_DIR", "notes")).resolve()
+
+
+# ---------------------------------------------------------------------------
+# Tool definitions: this is what Claude sees.
+# Good descriptions matter more than anything else here: they are the only
+# way the model knows when and how to use each tool.
+# ---------------------------------------------------------------------------
+
+TOOLS = [
+    {
+        "name": "list_notes",
+        "description": "List the names of all notes the user has saved. "
+        "Use this to see what exists before reading or searching.",
+        "input_schema": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": False,
+        },
+        "strict": True,
+    },
+    {
+        "name": "search_notes",
+        "description": "Search all notes for a word or phrase (case-insensitive). "
+        "Returns each matching line with the note it came from. "
+        "Use short, specific queries; try synonyms if nothing matches.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Text to look for."}
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+        "strict": True,
+    },
+    {
+        "name": "read_note",
+        "description": "Read the full text of one note by its name "
+        "(as returned by list_notes or search_notes).",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Note name, e.g. 'ideas.md'."}
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+        "strict": True,
+    },
+]
+
+
+# ---------------------------------------------------------------------------
+# Tool implementations: this is what actually runs.
+# ---------------------------------------------------------------------------
+
+class ToolError(Exception):
+    """A problem we report back to Claude so it can try something else."""
+
+
+def _safe_path(name: str) -> Path:
+    """Turn a note name into a path, refusing anything outside NOTES_DIR.
+
+    Never trust tool inputs blindly: the model could be tricked (for
+    example by text inside a note) into asking for '../../.env'.
+    """
+    path = (NOTES_DIR / name).resolve()
+    if not path.is_relative_to(NOTES_DIR):
+        raise ToolError(f"'{name}' is outside the notes folder.")
+    return path
+
+
+def _note_files() -> list[Path]:
+    NOTES_DIR.mkdir(parents=True, exist_ok=True)
+    return sorted(p for p in NOTES_DIR.rglob("*") if p.is_file() and p.suffix in {".md", ".txt"})
+
+
+def list_notes() -> str:
+    files = _note_files()
+    if not files:
+        return "There are no notes yet."
+    return "\n".join(str(p.relative_to(NOTES_DIR)) for p in files)
+
+
+def search_notes(query: str) -> str:
+    query = query.strip()
+    if not query:
+        raise ToolError("The search query is empty.")
+    hits = []
+    for path in _note_files():
+        for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if query.lower() in line.lower():
+                hits.append(f"{path.relative_to(NOTES_DIR)}:{line_no}: {line.strip()}")
+    if not hits:
+        return f"No notes mention '{query}'."
+    # Cap the output: tool results go into the context window, and huge
+    # results cost tokens and bury the useful part.
+    shown = hits[:50]
+    more = f"\n...and {len(hits) - 50} more matches." if len(hits) > 50 else ""
+    return "\n".join(shown) + more
+
+
+def read_note(name: str) -> str:
+    path = _safe_path(name)
+    if not path.is_file():
+        raise ToolError(f"No note named '{name}'. Use list_notes to see what exists.")
+    return path.read_text(encoding="utf-8")
+
+
+# Map tool names to functions so the agent loop can dispatch by name.
+HANDLERS = {
+    "list_notes": list_notes,
+    "search_notes": search_notes,
+    "read_note": read_note,
+}
+
+
+def run_tool(name: str, tool_input: dict) -> tuple[str, bool]:
+    """Run one tool call. Returns (result_text, is_error).
+
+    Errors are returned to Claude rather than crashing the program: the
+    model can usually recover (fix a typo, try another note) on its own.
+    """
+    handler = HANDLERS.get(name)
+    if handler is None:
+        return f"Unknown tool '{name}'.", True
+    try:
+        return handler(**tool_input), False
+    except ToolError as e:
+        return str(e), True
+    except Exception as e:  # unexpected bug: report it, don't crash the chat
+        return f"Tool failed: {type(e).__name__}: {e}", True

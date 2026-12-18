@@ -1,7 +1,8 @@
 """Notes Agent: a command-line assistant built on the Claude API.
 
-Stage 1: plain chat. No tools yet, just a conversation that remembers
-what was said earlier in the session.
+Stage 2: tools + the agent loop. Claude can now list, search and read
+your notes. It decides which tools to call; our code runs them and sends
+back the results, round after round, until Claude has an answer.
 
 Run it with:  python agent.py
 """
@@ -14,11 +15,20 @@ from dotenv import load_dotenv
 
 load_dotenv()  # reads ANTHROPIC_API_KEY (and optional settings) from .env
 
+from tools import TOOLS, run_tool  # noqa: E402  (after load_dotenv so NOTES_DIR applies)
+
 MODEL = os.getenv("NOTES_AGENT_MODEL", "claude-opus-5-5")
 
-SYSTEM_PROMPT = """You are a helpful personal assistant who helps the user \
-think through ideas and keep notes. Be concise: answer in a few sentences \
-unless the user asks for more detail."""
+# Safety net: stop a turn that keeps calling tools without finishing.
+MAX_STEPS = 10
+
+SYSTEM_PROMPT = """You are a personal notes assistant. The user keeps notes \
+as text files, and you can list, search and read them with your tools.
+
+- When a question might be answered by the notes, look before answering.
+- Say which note an answer came from.
+- If the notes don't contain the answer, say so plainly instead of guessing.
+- Be concise: a few sentences unless the user asks for more."""
 
 
 def ask_claude(client: anthropic.Anthropic, messages: list) -> anthropic.types.beta.BetaMessage:
@@ -32,6 +42,7 @@ def ask_claude(client: anthropic.Anthropic, messages: list) -> anthropic.types.b
         model=MODEL,
         max_tokens=16000,
         system=SYSTEM_PROMPT,
+        tools=TOOLS,
         messages=messages,
         # Effort controls how hard the model thinks. "medium" is plenty for chat.
         output_config={"effort": "medium"},
@@ -51,6 +62,44 @@ def reply_text(response) -> str:
     return "\n".join(block.text for block in response.content if block.type == "text")
 
 
+def run_agent_turn(client: anthropic.Anthropic, messages: list):
+    """THE AGENT LOOP. This is the whole idea of an agent in ~25 lines.
+
+    1. Send the conversation (plus the tool list) to Claude.
+    2. If Claude asks to use tools, run them and append the results.
+    3. Repeat until Claude answers without asking for a tool.
+
+    `messages` is modified in place, so the history keeps every step.
+    """
+    for step in range(MAX_STEPS):
+        response = ask_claude(client, messages)
+
+        # Always append the full response: thinking + text + tool calls.
+        messages.append({"role": "assistant", "content": response.content})
+
+        if response.stop_reason != "tool_use":
+            return response  # Claude is done (or refused / hit a limit)
+
+        # Claude asked for one or more tools. Run each and collect results.
+        tool_results = []
+        for block in response.content:
+            if block.type != "tool_use":
+                continue
+            print(f"  [tool] {block.name}({block.input})")
+            result, is_error = run_tool(block.name, block.input)
+            tool_results.append({
+                "type": "tool_result",
+                "tool_use_id": block.id,  # links the result to the request
+                "content": result,
+                "is_error": is_error,
+            })
+
+        # All results go back together, in ONE user message.
+        messages.append({"role": "user", "content": tool_results})
+
+    raise RuntimeError(f"Stopped after {MAX_STEPS} steps without a final answer.")
+
+
 def main() -> None:
     client = anthropic.Anthropic()  # finds your key in the environment
     messages: list = []
@@ -67,33 +116,35 @@ def main() -> None:
         if not user_input:
             continue
 
+        checkpoint = len(messages)  # to undo a failed turn cleanly
         messages.append({"role": "user", "content": user_input})
 
         try:
-            response = ask_claude(client, messages)
+            response = run_agent_turn(client, messages)
         except anthropic.AuthenticationError:
             sys.exit("No valid API key. Put one in .env or run: ant auth login")
         except anthropic.RateLimitError:
             print("(rate limited, wait a moment and try again)\n")
-            messages.pop()
+            del messages[checkpoint:]
             continue
         except anthropic.APIConnectionError:
             print("(network error, check your connection)\n")
-            messages.pop()
+            del messages[checkpoint:]
             continue
         except anthropic.APIStatusError as e:
             print(f"(API error {e.status_code}: {e.message})\n")
-            messages.pop()
+            del messages[checkpoint:]
+            continue
+        except RuntimeError as e:
+            print(f"({e})\n")
+            del messages[checkpoint:]
             continue
 
         if response.stop_reason == "refusal":
             print("claude> (declined to answer that)\n")
-            messages.pop()
+            del messages[checkpoint:]
             continue
 
-        # Append the FULL content, not just the text: it also holds the
-        # model's thinking blocks, which must go back unchanged next turn.
-        messages.append({"role": "assistant", "content": response.content})
         print(f"claude> {reply_text(response)}\n")
 
 
