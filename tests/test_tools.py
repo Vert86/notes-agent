@@ -43,3 +43,21 @@ def test_cannot_escape_notes_folder():
 def test_unknown_tool():
     result, is_error = tools.run_tool("delete_everything", {})
     assert is_error
+
+
+def test_add_note_creates_then_appends(notes_dir):
+    assert tools.add_note("new.md", "first") == "Created new.md."
+    assert tools.add_note("new.md", "second") == "Appended to new.md."
+    assert (notes_dir / "new.md").read_text() == "first\nsecond\n"
+
+
+def test_add_note_rejects_bad_names():
+    _, is_error = tools.run_tool("add_note", {"name": "script.py", "text": "x"})
+    assert is_error
+    _, is_error = tools.run_tool("add_note", {"name": "../escape.md", "text": "x"})
+    assert is_error
+
+
+def test_add_note_needs_approval():
+    assert "add_note" in tools.NEEDS_APPROVAL
+    assert "read_note" not in tools.NEEDS_APPROVAL

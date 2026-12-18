@@ -56,3 +56,26 @@ def test_loop_gives_up_after_max_steps(monkeypatch):
         assert "Stopped after" in str(e)
     else:
         raise AssertionError("loop should have stopped")
+
+
+def _write_scenario(tmp_path, monkeypatch):
+    monkeypatch.setattr(tools, "NOTES_DIR", tmp_path.resolve())
+    call = NS(type="tool_use", id="toolu_w", name="add_note",
+              input={"name": "todo.md", "text": "Buy milk"})
+    first = NS(stop_reason="tool_use", content=[call])
+    final = NS(stop_reason="end_turn", content=[NS(type="text", text="ok")])
+    return FakeClient([first, final]), [{"role": "user", "content": "Remember to buy milk"}]
+
+
+def test_declined_write_does_not_run(tmp_path, monkeypatch):
+    client, messages = _write_scenario(tmp_path, monkeypatch)
+    agent.run_agent_turn(client, messages, approve=lambda name, args: False)
+    assert not (tmp_path / "todo.md").exists()
+    result = messages[2]["content"][0]
+    assert result["is_error"] and "declined" in result["content"]
+
+
+def test_approved_write_runs(tmp_path, monkeypatch):
+    client, messages = _write_scenario(tmp_path, monkeypatch)
+    agent.run_agent_turn(client, messages, approve=lambda name, args: True)
+    assert (tmp_path / "todo.md").read_text() == "Buy milk\n"

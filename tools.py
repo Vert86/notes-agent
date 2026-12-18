@@ -62,7 +62,30 @@ TOOLS = [
         },
         "strict": True,
     },
+    {
+        "name": "add_note",
+        "description": "Save text to a note. Appends to the note if it already "
+        "exists, otherwise creates it. The user is asked to approve every "
+        "call before it runs. If they decline, do not retry unless asked.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "Note name ending in .md or .txt, e.g. 'ideas.md'. "
+                    "Prefer adding to an existing note when one fits.",
+                },
+                "text": {"type": "string", "description": "The text to save."},
+            },
+            "required": ["name", "text"],
+            "additionalProperties": False,
+        },
+        "strict": True,
+    },
 ]
+
+# Tools that change something. The agent loop asks the user before running these.
+NEEDS_APPROVAL = {"add_note"}
 
 
 # ---------------------------------------------------------------------------
@@ -122,11 +145,27 @@ def read_note(name: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def add_note(name: str, text: str) -> str:
+    if not name.endswith((".md", ".txt")):
+        raise ToolError("Note names must end in .md or .txt.")
+    if not text.strip():
+        raise ToolError("Refusing to save an empty note.")
+    path = _safe_path(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existed = path.exists()
+    with path.open("a", encoding="utf-8") as f:
+        if existed and not path.read_text(encoding="utf-8").endswith("\n"):
+            f.write("\n")
+        f.write(text.rstrip("\n") + "\n")
+    return f"{'Appended to' if existed else 'Created'} {name}."
+
+
 # Map tool names to functions so the agent loop can dispatch by name.
 HANDLERS = {
     "list_notes": list_notes,
     "search_notes": search_notes,
     "read_note": read_note,
+    "add_note": add_note,
 }
 
 

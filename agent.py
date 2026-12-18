@@ -1,8 +1,7 @@
 """Notes Agent: a command-line assistant built on the Claude API.
 
-Stage 2: tools + the agent loop. Claude can now list, search and read
-your notes. It decides which tools to call; our code runs them and sends
-back the results, round after round, until Claude has an answer.
+Stage 3: write actions with approval. Claude can now save notes, but
+only after you say yes. Reading is automatic; writing needs a human.
 
 Run it with:  python agent.py
 """
@@ -15,7 +14,7 @@ from dotenv import load_dotenv
 
 load_dotenv()  # reads ANTHROPIC_API_KEY (and optional settings) from .env
 
-from tools import TOOLS, run_tool  # noqa: E402  (after load_dotenv so NOTES_DIR applies)
+from tools import NEEDS_APPROVAL, TOOLS, run_tool  # noqa: E402  (after load_dotenv so NOTES_DIR applies)
 
 MODEL = os.getenv("NOTES_AGENT_MODEL", "claude-opus-5-5")
 
@@ -28,6 +27,8 @@ as text files, and you can list, search and read them with your tools.
 - When a question might be answered by the notes, look before answering.
 - Say which note an answer came from.
 - If the notes don't contain the answer, say so plainly instead of guessing.
+- When the user asks you to remember or write something down, save it with \
+add_note. Check list_notes first and add to an existing note if one fits.
 - Be concise: a few sentences unless the user asks for more."""
 
 
@@ -62,7 +63,16 @@ def reply_text(response) -> str:
     return "\n".join(block.text for block in response.content if block.type == "text")
 
 
-def run_agent_turn(client: anthropic.Anthropic, messages: list):
+def ask_user_to_approve(name: str, tool_input: dict) -> bool:
+    """Show a pending write action and ask the human for a yes/no."""
+    print(f"\n  Claude wants to run {name}:")
+    for key, value in tool_input.items():
+        print(f"    {key}: {value}")
+    answer = input("  Allow? [y/N] ").strip().lower()
+    return answer in {"y", "yes"}
+
+
+def run_agent_turn(client: anthropic.Anthropic, messages: list, approve=ask_user_to_approve):
     """THE AGENT LOOP. This is the whole idea of an agent in ~25 lines.
 
     1. Send the conversation (plus the tool list) to Claude.
@@ -70,6 +80,7 @@ def run_agent_turn(client: anthropic.Anthropic, messages: list):
     3. Repeat until Claude answers without asking for a tool.
 
     `messages` is modified in place, so the history keeps every step.
+    `approve` is called before any tool in NEEDS_APPROVAL runs.
     """
     for step in range(MAX_STEPS):
         response = ask_claude(client, messages)
@@ -85,8 +96,12 @@ def run_agent_turn(client: anthropic.Anthropic, messages: list):
         for block in response.content:
             if block.type != "tool_use":
                 continue
-            print(f"  [tool] {block.name}({block.input})")
-            result, is_error = run_tool(block.name, block.input)
+            if block.name in NEEDS_APPROVAL and not approve(block.name, block.input):
+                # Tell Claude what happened instead of silently dropping the call.
+                result, is_error = "The user declined this action.", True
+            else:
+                print(f"  [tool] {block.name}({block.input})")
+                result, is_error = run_tool(block.name, block.input)
             tool_results.append({
                 "type": "tool_result",
                 "tool_use_id": block.id,  # links the result to the request
