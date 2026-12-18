@@ -11,6 +11,7 @@ def notes_dir(tmp_path, monkeypatch):
     (tmp_path / "ideas.md").write_text("Learn about agents\nBake bread\n")
     (tmp_path / "todo.txt").write_text("Call the dentist\n")
     monkeypatch.setattr(tools, "NOTES_DIR", tmp_path.resolve())
+    monkeypatch.setattr(tools, "MEMORY_FILE", (tmp_path / "memory.md").resolve())
     return tmp_path
 
 

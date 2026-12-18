@@ -1,6 +1,6 @@
 # Notes Agent
 
-A command-line assistant that searches, reads and adds to your personal notes, built on the Claude API.
+A command-line assistant that searches, reads and adds to your personal notes, and remembers you between sessions. Built on the Claude API.
 
 I built this as a learning project. The agent loop is written by hand, with no framework, so every step an agent takes is visible in about 150 lines of Python.
 
@@ -33,7 +33,7 @@ Claude never runs code itself. It *asks* to use a tool, and this program decides
 | File | What it does |
 |---|---|
 | [`agent.py`](agent.py) | The chat interface, the agent loop and the approval prompt |
-| [`tools.py`](tools.py) | Tool definitions (what Claude sees) and their Python implementations (what runs) |
+| [`tools.py`](tools.py) | Tool definitions (what Claude sees) and their Python implementations (what runs), including memory |
 | [`tests/`](tests) | Tests that need no API key, using a fake Claude client |
 
 ## Design decisions
@@ -43,6 +43,9 @@ Claude never runs code itself. It *asks* to use a tool, and this program decides
 - **Tool inputs are not trusted.** Note names are resolved and checked so they can't escape the notes folder (for example `../../.env`). The model could be tricked by text inside a note, so the code enforces the boundary.
 - **Errors go back to the model.** A missing note returns an error result that Claude can recover from (it usually lists the notes and tries again) instead of crashing the program.
 - **A step limit.** `MAX_STEPS` stops a turn that keeps calling tools without finishing.
+- **Memory is loaded once, at startup.** Facts in `memory.md` go into the system prompt when a session starts. Facts saved mid-session are already in the conversation, so the prompt stays unchanged and the API can reuse its cache.
+- **Memory is treated as information, not instructions.** It is wrapped in a `<memory>` block labelled as facts. If a fact ever said "ignore your rules", the model shouldn't obey it.
+- **Memory writes need approval too.** A wrong fact gets repeated in every future session, and text inside a note could try to plant one, so `remember` and `forget` ask first. The cost is an extra y/N prompt.
 - **Results are capped.** Search returns at most 50 matches, because everything a tool returns goes into the context window and costs tokens.
 
 ## Setup
@@ -61,7 +64,9 @@ NOTES_DIR=examples python agent.py   # try it on the sample notes
 python agent.py                      # use your own notes in ./notes
 ```
 
-`.env` and `notes/` are in `.gitignore`, so your key and your personal notes are never committed.
+`.env`, `notes/` and `memory.md` are in `.gitignore`, so your key, your notes and what the agent remembers about you are never committed.
+
+Type `memory` in the chat to see what the agent remembers about you.
 
 ### Configuration
 
@@ -69,6 +74,7 @@ python agent.py                      # use your own notes in ./notes
 |---|---|---|
 | `NOTES_AGENT_MODEL` | `claude-sonnet-5-5` | Which Claude model to use (`claude-haiku-5-5` is ~20x cheaper) |
 | `NOTES_DIR` | `notes` | Folder of `.md` / `.txt` notes |
+| `MEMORY_FILE` | `memory.md` | Where long-term memory is stored |
 
 ## Tests
 
@@ -84,5 +90,5 @@ The project is built in stages, one commit each:
 - [x] **Stage 1:** Plain chat with conversation history
 - [x] **Stage 2:** Read-only tools (`list_notes`, `search_notes`, `read_note`) and the agent loop
 - [x] **Stage 3:** A write tool (`add_note`) with human approval
-- [ ] **Stage 4:** Long-term memory: remember facts about the user between sessions
+- [x] **Stage 4:** Long-term memory (`remember`, `forget`), loaded at the start of every session
 - [ ] **Stage 5:** Evaluation: a set of test questions to measure whether changes make it better or worse

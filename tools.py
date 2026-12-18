@@ -13,6 +13,10 @@ from pathlib import Path
 
 NOTES_DIR = Path(os.getenv("NOTES_DIR", "notes")).resolve()
 
+# Long-term memory: facts about the user that survive between sessions.
+# Kept outside the notes folder so search_notes doesn't mix the two.
+MEMORY_FILE = Path(os.getenv("MEMORY_FILE", "memory.md")).resolve()
+
 
 # ---------------------------------------------------------------------------
 # Tool definitions: this is what Claude sees.
@@ -82,10 +86,43 @@ TOOLS = [
         },
         "strict": True,
     },
+    {
+        "name": "remember",
+        "description": "Save a lasting fact about the user to long-term memory, so "
+        "you know it in future sessions (e.g. their name, preferences, ongoing "
+        "projects). Use it when the user tells you something about themselves "
+        "that will matter later, or asks you to remember it. Not for notes: "
+        "use add_note for those. One short fact per call. The user approves each call.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "fact": {"type": "string", "description": "One short fact, e.g. 'Prefers bullet points'."}
+            },
+            "required": ["fact"],
+            "additionalProperties": False,
+        },
+        "strict": True,
+    },
+    {
+        "name": "forget",
+        "description": "Remove a fact from long-term memory by its number (as shown "
+        "in the memory section of your instructions). Use it when a fact is wrong, "
+        "out of date, or the user asks you to forget it. The user approves each call.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "number": {"type": "integer", "description": "The fact's number, starting at 1."}
+            },
+            "required": ["number"],
+            "additionalProperties": False,
+        },
+        "strict": True,
+    },
 ]
 
 # Tools that change something. The agent loop asks the user before running these.
-NEEDS_APPROVAL = {"add_note"}
+# Memory writes are included: a bad fact gets repeated in every future session.
+NEEDS_APPROVAL = {"add_note", "remember", "forget"}
 
 
 # ---------------------------------------------------------------------------
@@ -160,12 +197,49 @@ def add_note(name: str, text: str) -> str:
     return f"{'Appended to' if existed else 'Created'} {name}."
 
 
+def load_memory() -> list[str]:
+    """Return the saved facts, one per line of the memory file."""
+    if not MEMORY_FILE.exists():
+        return []
+    lines = MEMORY_FILE.read_text(encoding="utf-8").splitlines()
+    return [line.removeprefix("- ").strip() for line in lines if line.strip()]
+
+
+def _save_memory(facts: list[str]) -> None:
+    MEMORY_FILE.write_text("".join(f"- {fact}\n" for fact in facts), encoding="utf-8")
+
+
+def remember(fact: str) -> str:
+    fact = " ".join(fact.split())  # one line, tidy spaces
+    if not fact:
+        raise ToolError("The fact is empty.")
+    if len(fact) > 300:
+        raise ToolError("Keep facts short (under 300 characters); save details with add_note.")
+    facts = load_memory()
+    if fact.lower() in (f.lower() for f in facts):
+        return "Already remembered."
+    facts.append(fact)
+    _save_memory(facts)
+    return f"Remembered as fact {len(facts)}."
+
+
+def forget(number: int) -> str:
+    facts = load_memory()
+    if not 1 <= number <= len(facts):
+        raise ToolError(f"There is no fact {number}; memory has {len(facts)} facts.")
+    removed = facts.pop(number - 1)
+    _save_memory(facts)
+    return f"Forgot: {removed}"
+
+
 # Map tool names to functions so the agent loop can dispatch by name.
 HANDLERS = {
     "list_notes": list_notes,
     "search_notes": search_notes,
     "read_note": read_note,
     "add_note": add_note,
+    "remember": remember,
+    "forget": forget,
 }
 
 

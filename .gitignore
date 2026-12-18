@@ -10,3 +10,6 @@ venv/
 
 # Your personal notes stay on your machine (sample notes live in examples/)
 notes/
+
+# Your long-term memory file is personal too
+memory.md
